@@ -517,10 +517,24 @@ if len(filtered_df) > 0:
         st.write(
             f"**Budget:** {selected['monthly_budget']}"
         )
+        employee_min = selected["employee_min"]
+        employee_max = selected["employee_max"]
+
+        if pd.isna(employee_min):
+            employee_display = "Unknown"
+        elif pd.isna(employee_max):
+            employee_display = f"{int(employee_min)}+"
+        elif employee_min == employee_max:
+            employee_display = str(int(employee_min))
+        else:
+            employee_display = (
+                f"{int(employee_min)}–{int(employee_max)}"
+            )
 
         st.write(
-            f"**Employees:** {selected['employees']}"
+            f"**Employees:** {employee_display}"
         )
+        
 
 
     with detail_col2:

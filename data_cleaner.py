@@ -1,234 +1,222 @@
+
+
+
 import re
 import pandas as pd
 
 
-# ==========================================
-# 1. BUDGET CLEANER
-# ==========================================
-
 def parse_budget(value):
-    """
-    Convert messy monthly budget values into:
-    - budget_min
-    - budget_max
-    - budget_status
-    """
-
     if pd.isna(value):
-        return pd.Series({
-            "budget_min": None,
-            "budget_max": None,
-            "budget_status": "unknown"
-        })
+        return pd.Series({"budget_min": None, "budget_max": None, "budget_status": "unknown"})
 
     value = str(value).strip().lower()
 
-    # Unknown budget
     if value in ["tbd", "depends", ""]:
+        return pd.Series({"budget_min": None, "budget_max": None, "budget_status": "unknown"})
+
+    cleaned = value.replace("$", "").replace(",", "").replace("/mo", "")
+
+    match = re.search(r"(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)k\b", cleaned)
+    if match:
         return pd.Series({
-            "budget_min": None,
-            "budget_max": None,
-            "budget_status": "unknown"
-        })
-
-    # Remove currency symbols and commas
-    cleaned = value.replace("$", "").replace(",", "")
-
-    # Remove /mo
-    cleaned = cleaned.replace("/mo", "")
-
-    # ------------------------------------------
-    # Handle ranges such as:
-    # 6-8k → 6000-8000
-    # ------------------------------------------
-
-    range_match = re.search(
-        r"(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)k",
-        cleaned
-    )
-
-    if range_match:
-        minimum = float(range_match.group(1)) * 1000
-        maximum = float(range_match.group(2)) * 1000
-
-        return pd.Series({
-            "budget_min": minimum,
-            "budget_max": maximum,
+            "budget_min": float(match.group(1)) * 1000,
+            "budget_max": float(match.group(2)) * 1000,
             "budget_status": "range"
         })
-
-    # ------------------------------------------
-    # Convert individual k values
-    # 5k → 5000
-    # ------------------------------------------
 
     cleaned = re.sub(
-        r"(\d+(?:\.\d+)?)k",
-        lambda match: str(
-            float(match.group(1)) * 1000
-        ),
+        r"(\d+(?:\.\d+)?)k\b",
+        lambda m: str(float(m.group(1)) * 1000),
         cleaned
     )
 
-    # Find numbers
-    numbers = re.findall(
-        r"\d+(?:\.\d+)?",
-        cleaned
-    )
-
-    # ------------------------------------------
-    # Handle ranges such as:
-    # 5000-7000
-    # ------------------------------------------
+    numbers = re.findall(r"\d+(?:\.\d+)?", cleaned)
 
     if len(numbers) >= 2:
-        minimum = float(numbers[0])
-        maximum = float(numbers[1])
-
         return pd.Series({
-            "budget_min": minimum,
-            "budget_max": maximum,
+            "budget_min": float(numbers[0]),
+            "budget_max": float(numbers[1]),
             "budget_status": "range"
         })
-
-    # ------------------------------------------
-    # Handle single budget
-    # ------------------------------------------
 
     if len(numbers) == 1:
         amount = float(numbers[0])
-
-        # Treat zero separately
-        if amount == 0:
-            return pd.Series({
-                "budget_min": 0,
-                "budget_max": 0,
-                "budget_status": "no_budget"
-            })
-
         return pd.Series({
             "budget_min": amount,
             "budget_max": amount,
             "budget_status": "stated"
         })
 
-    # Anything we cannot interpret
-    return pd.Series({
-        "budget_min": None,
-        "budget_max": None,
-        "budget_status": "unknown"
-    })
+    return pd.Series({"budget_min": None, "budget_max": None, "budget_status": "unknown"})
 
 
-# ==========================================
-# 2. EMPLOYEE COUNT CLEANER
-# ==========================================
-
-def parse_employees(value):
-    """
-    Convert messy employee counts into:
-    - employee_min
-    - employee_max
-
-    Examples:
-    67      → 67 - 67
-    56+     → 56 - unknown
-    63-83   → 63 - 83
-    """
+def parse_employee_value(value):
+    """Parse the structured employee field into a min/max range."""
 
     if pd.isna(value):
+        return pd.Series({"employee_min": None, "employee_max": None})
+
+    text = str(value).strip().lower()
+
+    range_match = re.search(r"(\d+)\s*(?:-|–|—|to)\s*(\d+)", text)
+
+    if range_match:
         return pd.Series({
-            "employee_min": None,
-            "employee_max": None
+            "employee_min": int(range_match.group(1)),
+            "employee_max": int(range_match.group(2))
         })
 
-    value = str(value).strip()
-
-    # Find numbers
-    numbers = re.findall(r"\d+", value)
+    numbers = re.findall(r"\d+", text)
 
     if not numbers:
-        return pd.Series({
-            "employee_min": None,
-            "employee_max": None
-        })
+        return pd.Series({"employee_min": None, "employee_max": None})
 
-    # Range such as 63-83
-    if "-" in value and len(numbers) >= 2:
-        return pd.Series({
-            "employee_min": int(numbers[0]),
-            "employee_max": int(numbers[1])
-        })
+    minimum = int(numbers[0])
 
-    # Plus value such as 56+
-    if "+" in value:
-        return pd.Series({
-            "employee_min": int(numbers[0]),
-            "employee_max": None
-        })
-
-    # Single value such as 67
     return pd.Series({
-        "employee_min": int(numbers[0]),
-        "employee_max": int(numbers[0])
+        "employee_min": minimum,
+        "employee_max": None if "+" in text else minimum
     })
 
 
-# ==========================================
-# 3. MAIN DATA CLEANING FUNCTION
-# ==========================================
+def extract_employees_from_notes(notes):
+    """
+    Extract explicit company/team size from conversation notes.
+
+    Examples:
+        "15 people" -> 15
+        "50 employees" -> 50
+        "30-50 people" -> 30-50
+        "team of 20" -> 20
+        "20-person team" -> 20
+    """
+
+    if pd.isna(notes):
+        return pd.Series({
+            "note_employee_min": None,
+            "note_employee_max": None
+        })
+
+    text = str(notes).strip().lower()
+
+    # Ranges such as "30-50 people" or "20 to 40 employees"
+    range_patterns = [
+        r"(\d+)\s*(?:-|–|—|to)\s*(\d+)\s*(?:people|employees|staff|persons?)",
+        r"(\d+)\s*(?:-|–|—|to)\s*(\d+)\s*-?person"
+    ]
+
+    for pattern in range_patterns:
+        match = re.search(pattern, text)
+        if match:
+            return pd.Series({
+                "note_employee_min": int(match.group(1)),
+                "note_employee_max": int(match.group(2))
+            })
+
+    # Exact counts such as "15 people", "52 employees"
+    exact_patterns = [
+        r"(\d+)\s*\+?\s*(?:people|employees|staff|persons?)",
+        r"(\d+)\s*-?person\s+(?:team|company|business)"
+    ]
+
+    for pattern in exact_patterns:
+        match = re.search(pattern, text)
+        if match:
+            number = int(match.group(1))
+            phrase = text[match.start():match.end() + 1]
+
+            return pd.Series({
+                "note_employee_min": number,
+                "note_employee_max": None if "+" in phrase else number
+            })
+
+    # "team of 20"
+    team_match = re.search(
+        r"(?:team|staff|workforce)\s+of\s+(\d+)\s*\+?",
+        text
+    )
+
+    if team_match:
+        number = int(team_match.group(1))
+        phrase = text[team_match.start():team_match.end() + 1]
+
+        return pd.Series({
+            "note_employee_min": number,
+            "note_employee_max": None if "+" in phrase else number
+        })
+
+    return pd.Series({
+        "note_employee_min": None,
+        "note_employee_max": None
+    })
+
+
+def resolve_employee_data(row):
+    """
+    Prefer an explicit employee count from the conversation note.
+    If the note contains no employee information, keep the
+    structured CSV value.
+    """
+
+    structured_min = row["employee_min"]
+    structured_max = row["employee_max"]
+    note_min = row["note_employee_min"]
+    note_max = row["note_employee_max"]
+
+    if pd.isna(note_min):
+        return pd.Series({
+            "employee_min": structured_min,
+            "employee_max": structured_max,
+            "employee_source": "structured_data",
+            "employee_conflict": False
+        })
+
+    conflict = False
+
+    if pd.notna(structured_min) and structured_min != note_min:
+        conflict = True
+
+    if (
+        pd.notna(structured_max)
+        and pd.notna(note_max)
+        and structured_max != note_max
+    ):
+        conflict = True
+
+    return pd.Series({
+        "employee_min": note_min,
+        "employee_max": note_max,
+        "employee_source": "conversation_note",
+        "employee_conflict": conflict
+    })
+
 
 def clean_leads(df):
-    """
-    Clean and standardize the lead dataset.
-    """
+    """Clean and standardise the lead dataset."""
 
-    # ------------------------------------------
-    # Clean column names
-    # ------------------------------------------
+    df = df.copy()
 
     df.columns = (
         df.columns
         .str.strip()
         .str.lower()
-        .str.replace(" ", "_")
+        .str.replace(" ", "_", regex=False)
     )
 
-    # ------------------------------------------
-    # Remove obvious test/header records
-    # ------------------------------------------
+    # Remove obvious test/header records.
+    test_ids = ["header", "asdf", "testrow"]
 
-    test_ids = [
-        "header",
-        "asdf",
-        "TESTROW"
-    ]
+    df["lead_id"] = df["lead_id"].astype("string").str.strip()
 
     df = df[
-        ~df["lead_id"].isin(test_ids)
+        ~df["lead_id"].str.lower().isin(test_ids)
     ].copy()
 
-    # ------------------------------------------
-    # Remove completely empty rows
-    # ------------------------------------------
+    # Remove completely empty rows and rows without an ID.
+    df = df.dropna(how="all")
+    df = df[df["lead_id"].notna()].copy()
 
-    df = df.dropna(
-        how="all"
-    )
-
-    # ------------------------------------------
-    # Remove rows without a lead ID
-    # ------------------------------------------
-
-    df = df[
-        df["lead_id"].notna()
-    ]
-
-    # ------------------------------------------
-    # Remove records with no useful
-    # lead information
-    # ------------------------------------------
-
+    # Remove rows containing no useful lead information.
     information_columns = [
         "name",
         "email",
@@ -241,176 +229,79 @@ def clean_leads(df):
     df = df.dropna(
         subset=information_columns,
         how="all"
-    )
+    ).copy()
 
-    # ------------------------------------------
-    # Identify duplicate submissions
-    # ------------------------------------------
-
+    # Prefer original submissions over rows marked as duplicates.
     df["is_duplicate_submission"] = (
         df["notes"]
         .fillna("")
+        .astype(str)
         .str.lower()
-        .str.contains(
-            "duplicate submission"
-        )
+        .str.contains("duplicate submission", na=False)
     )
 
-    # Prefer original submissions
-    df = df.sort_values(
-        by="is_duplicate_submission"
-    )
-
-    # Remove duplicate lead IDs
+    df = df.sort_values("is_duplicate_submission")
     df = df.drop_duplicates(
         subset="lead_id",
         keep="first"
+    ).copy()
+
+    df = df.drop(columns=["is_duplicate_submission"])
+
+    # Standardise IDs.
+    df["lead_id"] = df["lead_id"].astype(str).str.strip()
+
+    df["lead_id"] = df["lead_id"].apply(
+        lambda x: x if x.startswith("L-") else f"L-{x}"
     )
 
-    # Remove temporary column
-    df = df.drop(
-        columns=[
-            "is_duplicate_submission"
-        ]
-    )
+    # -----------------------------------------------------
+    # Employee data from structured field
+    # -----------------------------------------------------
 
-    # ------------------------------------------
-    # Standardize lead IDs
-    # ------------------------------------------
+    structured = df["employees"].apply(parse_employee_value)
+    df = pd.concat([df, structured], axis=1)
 
-    df["lead_id"] = (
-        df["lead_id"]
-        .astype(str)
-        .str.strip()
-    )
+    # -----------------------------------------------------
+    # Employee data from conversation notes
+    # -----------------------------------------------------
 
-    df["lead_id"] = df[
-        "lead_id"
-    ].apply(
-        lambda x:
-        x
-        if x.startswith("L-")
-        else f"L-{x}"
-    )
+    note_data = df["notes"].apply(extract_employees_from_notes)
+    df = pd.concat([df, note_data], axis=1)
 
-    # ------------------------------------------
-    # Parse employee counts
-    # ------------------------------------------
+    # -----------------------------------------------------
+    # Resolve conflicts
+    # -----------------------------------------------------
 
-    employee_data = (
-        df["employees"]
-        .apply(parse_employees)
-    )
+    resolved = df.apply(resolve_employee_data, axis=1)
 
-    df = pd.concat(
-        [
-            df,
-            employee_data
-        ],
-        axis=1
-    )
+    df = df.drop(columns=["employee_min", "employee_max"])
+    df = pd.concat([df, resolved], axis=1)
 
-    # ------------------------------------------
-    # Parse budgets
-    # ------------------------------------------
+    # -----------------------------------------------------
+    # Budget data
+    # -----------------------------------------------------
 
-    budget_data = (
-        df["monthly_budget"]
-        .apply(parse_budget)
-    )
-
-    df = pd.concat(
-        [
-            df,
-            budget_data
-        ],
-        axis=1
-    )
+    budget_data = df["monthly_budget"].apply(parse_budget)
+    df = pd.concat([df, budget_data], axis=1)
 
     return df
 
 
-# ==========================================
-# 4. TEST THE CLEANING PIPELINE
-# ==========================================
-
 if __name__ == "__main__":
 
-    file_path = (
-        "Cohort 3 Assessment — "
-        "Task 1 Leads (messy).csv"
-    )
+    print("--- NOTE EMPLOYEE TESTS ---")
 
-    # Load raw data
-    raw_df = pd.read_csv(
-        file_path
-    )
+    tests = [
+        "We're a PPC agency, 15 people.",
+        "We're a GTM agency, 52 people.",
+        "We're an influencer marketing agency, 26 people.",
+        "We're an agency with 30-50 employees.",
+        "We have a team of 20 people.",
+        "We have 56+ staff."
+    ]
 
-    print(
-        f"Raw leads: {len(raw_df)}"
-    )
-
-    # Clean data
-    cleaned_df = clean_leads(
-        raw_df
-    )
-
-    print(
-        f"Clean leads: {len(cleaned_df)}"
-    )
-
-    # ------------------------------------------
-    # Show columns
-    # ------------------------------------------
-
-    print(
-        "\nCleaned columns:"
-    )
-
-    print(
-        cleaned_df.columns.tolist()
-    )
-
-    # ------------------------------------------
-    # Budget preview
-    # ------------------------------------------
-
-    print(
-        "\nBudget preview:"
-    )
-
-    print(
-        cleaned_df[
-            [
-                "monthly_budget",
-                "budget_min",
-                "budget_max",
-                "budget_status"
-            ]
-        ].head(10)
-    )
-
-    # ------------------------------------------
-    # Employee preview
-    # ------------------------------------------
-
-    print(
-        "\nEmployee preview:"
-    )
-
-    print(
-        cleaned_df[
-            [
-                "employees",
-                "employee_min",
-                "employee_max"
-            ]
-        ].head(10)
-    )
-    print("\n--- Sample Lead Notes ---")
-
-    for note in cleaned_df["notes"].sample(
-        20,
-        random_state=42
-    ):
-        print("\n-", note)
+    for note in tests:
+        print(note)
+        print(extract_employees_from_notes(note).to_dict())
+        print()
